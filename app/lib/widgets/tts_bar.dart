@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../services/tts_service.dart';
 import '../theme/app_theme.dart';
 
@@ -188,6 +189,72 @@ class _TtsMediaSheet extends StatelessWidget {
   final TtsService tts;
   const _TtsMediaSheet({required this.tts});
 
+  void _showApiKeyDialog(BuildContext context, TtsService tts) {
+    final controller = TextEditingController();
+    final regionController = TextEditingController(text: tts.azureRegion);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.bgCard,
+        title: const Text('Azure Speech API (500K/ay)', style: TextStyle(fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: controller,
+              obscureText: true,
+              decoration: const InputDecoration(
+                hintText: 'Key 1...',
+                labelText: 'Azure Speech Key',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: regionController,
+              decoration: const InputDecoration(
+                hintText: 'westeurope, eastus, germanywestcentral...',
+                labelText: 'Bölge (Region)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: const Text('Ücretsiz Key Al (Azure Portal F0)'),
+              onPressed: () => launchUrl(
+                Uri.parse('https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices'),
+                mode: LaunchMode.externalApplication,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (tts.hasOpenAiKey)
+            TextButton(
+              onPressed: () async {
+                await tts.setAzureConfig(null, regionController.text);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Temizle', style: TextStyle(color: Colors.redAccent)),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('İptal'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await tts.setAzureConfig(controller.text, regionController.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Kaydet'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -195,337 +262,418 @@ class _TtsMediaSheet extends StatelessWidget {
       builder: (context, _) {
         final speedMult = tts.speedMultiplier;
 
-        return SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Üst Başlık & Alt Başlık
-                Text(
-                  tts.currentTitle ?? 'Sesli Okuma',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: AppTheme.textPrimary,
-                  ),
-                ),
-                if (tts.currentSubtitle != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      tts.currentSubtitle!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.textSecondary,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-
-                // Parça İlerleme Çubuğu ve Slider (Çoklu parça varsa)
-                if (tts.totalChunks > 1) ...[
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.75,
+          ),
+          child: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Üst Başlık & Kapatma Butonu
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Parça ${tts.currentChunkIndex + 1} / ${tts.totalChunks}',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.blueTeam,
+                      const SizedBox(width: 40),
+                      Expanded(
+                        child: Text(
+                          tts.currentTitle ?? 'Sesli Okuma',
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.textPrimary,
+                          ),
                         ),
                       ),
-                      Text(
-                        '%${((tts.currentChunkIndex + 1) / tts.totalChunks * 100).toInt()}',
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 22, color: AppTheme.textMuted),
+                        tooltip: 'Paneli Kapat',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                    ],
+                  ),
+                  if (tts.currentSubtitle != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        tts.currentSubtitle!,
+                        textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppTheme.textSecondary,
                         ),
                       ),
+                    ),
+                  const SizedBox(height: 12),
+
+                  // Ses Motoru Seçici (Yerel TTS vs Azure Nöral TTS)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      for (final eng in TtsEngine.values)
+                        ChoiceChip(
+                          label: Text(eng.label, style: const TextStyle(fontSize: 11.5)),
+                          selected: tts.engine == eng,
+                          selectedColor: AppTheme.blueTeam.withAlpha(60),
+                          onSelected: (_) => tts.setEngine(eng),
+                        ),
                     ],
                   ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      activeTrackColor: AppTheme.blueTeam,
-                      inactiveTrackColor: AppTheme.border,
-                      thumbColor: AppTheme.blueTeam,
-                      overlayColor: AppTheme.blueTeam.withAlpha(40),
-                      trackHeight: 3,
-                    ),
-                    child: Slider(
-                      value: tts.currentChunkIndex.toDouble(),
-                      min: 0,
-                      max: (tts.totalChunks - 1).toDouble(),
-                      divisions: tts.totalChunks - 1,
-                      onChanged: (val) {
-                        tts.seekToChunk(val.round());
-                      },
-                    ),
-                  ),
-                ],
-
-                // Oynatıcı Kontrolleri (Önceki - Oynat/Duraklat - Sonraki - Durdur)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    IconButton.filledTonal(
-                      iconSize: 22,
-                      tooltip: 'Önceki Parça',
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppTheme.bgCardHover,
-                        foregroundColor: AppTheme.textPrimary,
-                      ),
-                      icon: const Icon(Icons.skip_previous),
-                      onPressed: tts.totalChunks > 1 && tts.currentChunkIndex > 0
-                          ? tts.previousChunk
-                          : null,
-                    ),
-                    const SizedBox(width: 16),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppTheme.blueTeam,
-                        foregroundColor: Colors.black,
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(16),
-                      ),
-                      onPressed: tts.isPlaying ? tts.pause : tts.resume,
-                      child: Icon(
-                        tts.isPlaying ? Icons.pause : Icons.play_arrow,
-                        size: 32,
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    IconButton.filledTonal(
-                      iconSize: 22,
-                      tooltip: 'Sonraki Parça',
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppTheme.bgCardHover,
-                        foregroundColor: AppTheme.textPrimary,
-                      ),
-                      icon: const Icon(Icons.skip_next),
-                      onPressed: tts.totalChunks > 1 &&
-                              tts.currentChunkIndex + 1 < tts.totalChunks
-                          ? tts.nextChunk
-                          : null,
-                    ),
-                    const SizedBox(width: 16),
-                    IconButton.outlined(
-                      iconSize: 22,
-                      tooltip: 'Tamamen Durdur',
-                      style: IconButton.styleFrom(
-                        side: const BorderSide(color: AppTheme.border),
-                        foregroundColor: AppTheme.textMuted,
-                      ),
-                      icon: const Icon(Icons.stop),
-                      onPressed: () {
-                        tts.stop();
-                        Navigator.of(context).pop();
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const Divider(color: AppTheme.border),
-
-                // ⚡ Okuma Hızı Bölümü
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, bottom: 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.speed, size: 18, color: AppTheme.blueTeam),
-                      const SizedBox(width: 8),
-                      const Text(
-                        'Okuma Hızı',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.textPrimary,
+                  if (tts.engine == TtsEngine.edgeNeural) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final v in EdgeVoice.values)
+                          ChoiceChip(
+                            label: Text(v.label, style: const TextStyle(fontSize: 11.5)),
+                            selected: tts.edgeVoice == v,
+                            selectedColor: AppTheme.blueTeam.withAlpha(60),
+                            onSelected: (_) => tts.setEdgeVoice(v),
+                          ),
+                        ActionChip(
+                          avatar: Icon(
+                            tts.hasOpenAiKey ? Icons.vpn_key : Icons.key_off,
+                            size: 14,
+                            color: tts.hasOpenAiKey ? Colors.greenAccent : Colors.orangeAccent,
+                          ),
+                          label: Text(
+                            tts.hasOpenAiKey ? 'API Key Değiştir' : 'API Key Ekle',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          onPressed: () => _showApiKeyDialog(context, tts),
                         ),
-                      ),
-                      const Spacer(),
+                      ],
+                    ),
+                    if (tts.lastEdgeError != null) ...[
+                      const SizedBox(height: 8),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
-                          color: AppTheme.blueTeam.withAlpha(30),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppTheme.blueTeam.withAlpha(100)),
+                          color: Colors.orange.withAlpha(30),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.orange.withAlpha(120)),
                         ),
                         child: Text(
-                          '${speedMult.toStringAsFixed(2)}x',
+                          tts.lastEdgeError!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 11, color: Colors.orangeAccent),
+                        ),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 12),
+
+                  // Parça İlerleme Çubuğu ve Slider (Çoklu parça varsa)
+                  if (tts.totalChunks > 1) ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Parça ${tts.currentChunkIndex + 1} / ${tts.totalChunks}',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
                             color: AppTheme.blueTeam,
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Hızlı Seçim Butonları (0.5x'ten 2.5x'e zengin seçenekler)
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.center,
-                  children: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5].map((mult) {
-                    final isSel = (speedMult - mult).abs() < 0.06;
-                    return InkWell(
-                      onTap: () => tts.setSpeedMultiplier(mult),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isSel ? AppTheme.blueTeam : AppTheme.bgCardHover,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: isSel ? AppTheme.blueTeam : AppTheme.border,
-                          ),
-                        ),
-                        child: Text(
-                          '${mult.toStringAsFixed(mult == mult.roundToDouble() ? 1 : 2)}x',
-                          style: TextStyle(
+                        Text(
+                          '%${((tts.currentChunkIndex + 1) / tts.totalChunks * 100).toInt()}',
+                          style: const TextStyle(
                             fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: isSel ? Colors.black : AppTheme.textPrimary,
+                            color: AppTheme.textSecondary,
                           ),
                         ),
+                      ],
+                    ),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        activeTrackColor: AppTheme.blueTeam,
+                        inactiveTrackColor: AppTheme.border,
+                        thumbColor: AppTheme.blueTeam,
+                        overlayColor: AppTheme.blueTeam.withAlpha(40),
+                        trackHeight: 3,
                       ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 6),
+                      child: Slider(
+                        value: tts.currentChunkIndex.toDouble(),
+                        min: 0,
+                        max: (tts.totalChunks - 1).toDouble(),
+                        divisions: tts.totalChunks - 1,
+                        onChanged: (val) {
+                          tts.seekToChunk(val.round());
+                        },
+                      ),
+                    ),
+                  ],
 
-                // Hassas Hız Kaydırıcısı (Slider)
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.blueTeam,
-                    inactiveTrackColor: AppTheme.border,
-                    thumbColor: AppTheme.blueTeam,
-                    trackHeight: 3,
-                  ),
-                  child: Slider(
-                    value: tts.speechRate.clamp(0.20, 1.00),
-                    min: 0.20,
-                    max: 1.00,
-                    divisions: 16,
-                    label: '${(tts.speechRate * 2.0).toStringAsFixed(2)}x',
-                    onChanged: (val) {
-                      tts.setSpeechRate(val);
-                    },
-                  ),
-                ),
-
-                const Divider(color: AppTheme.border),
-
-                // 🎭 Ses Profilleri (Persona Seçimi)
-                const Padding(
-                  padding: EdgeInsets.only(top: 6, bottom: 8),
-                  child: Row(
+                  // Oynatıcı Kontrolleri (Önceki - Oynat/Duraklat - Sonraki - Durdur)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.record_voice_over_outlined, size: 18, color: AppTheme.toolsAmber),
-                      SizedBox(width: 8),
-                      Text(
-                        'Ses Profilleri',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.textPrimary,
+                      IconButton.filledTonal(
+                        iconSize: 22,
+                        tooltip: 'Önceki Parça',
+                        style: IconButton.styleFrom(
+                          backgroundColor: AppTheme.bgCardHover,
+                          foregroundColor: AppTheme.textPrimary,
                         ),
+                        icon: const Icon(Icons.skip_previous),
+                        onPressed: tts.totalChunks > 1 && tts.currentChunkIndex > 0
+                            ? tts.previousChunk
+                            : null,
+                      ),
+                      const SizedBox(width: 16),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.blueTeam,
+                          foregroundColor: Colors.black,
+                          shape: const CircleBorder(),
+                          padding: const EdgeInsets.all(16),
+                        ),
+                        onPressed: tts.isPlaying ? tts.pause : tts.resume,
+                        child: Icon(
+                          tts.isPlaying ? Icons.pause : Icons.play_arrow,
+                          size: 32,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      IconButton.filledTonal(
+                        iconSize: 22,
+                        tooltip: 'Sonraki Parça',
+                        style: IconButton.styleFrom(
+                          backgroundColor: AppTheme.bgCardHover,
+                          foregroundColor: AppTheme.textPrimary,
+                        ),
+                        icon: const Icon(Icons.skip_next),
+                        onPressed: tts.totalChunks > 1 &&
+                                tts.currentChunkIndex + 1 < tts.totalChunks
+                            ? tts.nextChunk
+                            : null,
+                      ),
+                      const SizedBox(width: 16),
+                      IconButton.outlined(
+                        iconSize: 22,
+                        tooltip: 'Tamamen Durdur',
+                        style: IconButton.styleFrom(
+                          side: const BorderSide(color: AppTheme.border),
+                          foregroundColor: AppTheme.textMuted,
+                        ),
+                        icon: const Icon(Icons.stop),
+                        onPressed: () {
+                          tts.stop();
+                          Navigator.of(context).pop();
+                        },
                       ),
                     ],
                   ),
-                ),
+                  const SizedBox(height: 16),
+                  const Divider(color: AppTheme.border),
 
-                // Profil Listesi Kartları
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: TtsProfile.values.map((prof) {
-                      final isSel = tts.profile == prof;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          avatar: Icon(
-                            prof.icon,
-                            size: 16,
-                            color: isSel ? Colors.black : AppTheme.toolsAmber,
+                  // ⚡ Okuma Hızı Bölümü
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.speed, size: 18, color: AppTheme.blueTeam),
+                        const SizedBox(width: 8),
+                        const Text(
+                          'Okuma Hızı',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.textPrimary,
                           ),
-                          label: Text(prof.label),
-                          selected: isSel,
-                          selectedColor: AppTheme.toolsAmber,
-                          backgroundColor: AppTheme.bgCardHover,
-                          labelStyle: TextStyle(
-                            fontSize: 12,
-                            fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
-                            color: isSel ? Colors.black : AppTheme.textPrimary,
+                        ),
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppTheme.blueTeam.withAlpha(30),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppTheme.blueTeam.withAlpha(100)),
                           ),
-                          side: BorderSide(
-                            color: isSel ? AppTheme.toolsAmber : AppTheme.border,
+                          child: Text(
+                            '${speedMult.toStringAsFixed(2)}x',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: AppTheme.blueTeam,
+                            ),
                           ),
-                          onSelected: (selected) {
-                            if (selected) tts.setProfile(prof);
-                          },
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Hızlı Seçim Butonları (0.25x'ten 2.5x'e zengin seçenekler)
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5].map((mult) {
+                      final isSel = (speedMult - mult).abs() < 0.06;
+                      return InkWell(
+                        onTap: () => tts.setSpeedMultiplier(mult),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: isSel ? AppTheme.blueTeam : AppTheme.bgCardHover,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isSel ? AppTheme.blueTeam : AppTheme.border,
+                            ),
+                          ),
+                          child: Text(
+                            '${mult.toStringAsFixed(mult == mult.roundToDouble() ? 1 : 2)}x',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: isSel ? Colors.black : AppTheme.textPrimary,
+                            ),
+                          ),
                         ),
                       );
                     }).toList(),
                   ),
-                ),
+                  const SizedBox(height: 6),
 
-                // Seçilen profil açıklaması
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 6),
-                  child: Text(
-                    tts.profile.description,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontStyle: FontStyle.italic,
-                      color: AppTheme.textSecondary,
+                  // Hassas Hız Kaydırıcısı (Slider)
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: AppTheme.blueTeam,
+                      inactiveTrackColor: AppTheme.border,
+                      thumbColor: AppTheme.blueTeam,
+                      trackHeight: 3,
+                    ),
+                    child: Slider(
+                      value: tts.speechRate.clamp(0.125, 1.25),
+                      min: 0.125,
+                      max: 1.25,
+                      divisions: 18,
+                      label: '${(tts.speechRate * 2.0).toStringAsFixed(2)}x',
+                      onChanged: (val) {
+                        tts.setSpeechRate(val);
+                      },
                     ),
                   ),
-                ),
 
-                // Ses Tonu / Perde (Pitch) Ayarı
-                Row(
-                  children: [
-                    const Text(
-                      'Ses Tonu (Perde):',
-                      style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                  const Divider(color: AppTheme.border),
+
+                  // 🎭 Ses Profilleri (Persona Seçimi)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6, bottom: 8),
+                    child: Row(
+                      children: [
+                        Icon(Icons.record_voice_over_outlined, size: 18, color: AppTheme.toolsAmber),
+                        SizedBox(width: 8),
+                        Text(
+                          'Ses Profilleri',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                      ],
                     ),
-                    const Spacer(),
-                    Text(
-                      tts.pitch.toStringAsFixed(2),
+                  ),
+
+                  // Profil Listesi Kartları
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: TtsProfile.values.map((prof) {
+                        final isSel = tts.profile == prof;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            avatar: Icon(
+                              prof.icon,
+                              size: 16,
+                              color: isSel ? Colors.black : AppTheme.toolsAmber,
+                            ),
+                            label: Text(prof.label),
+                            selected: isSel,
+                            selectedColor: AppTheme.toolsAmber,
+                            backgroundColor: AppTheme.bgCardHover,
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                              color: isSel ? Colors.black : AppTheme.textPrimary,
+                            ),
+                            side: BorderSide(
+                              color: isSel ? AppTheme.toolsAmber : AppTheme.border,
+                            ),
+                            onSelected: (selected) {
+                              if (selected) tts.setProfile(prof);
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+
+                  // Seçilen profil açıklaması
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 6),
+                    child: Text(
+                      tts.profile.description,
                       style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.toolsAmber,
+                        fontSize: 11,
+                        fontStyle: FontStyle.italic,
+                        color: AppTheme.textSecondary,
                       ),
                     ),
-                  ],
-                ),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.toolsAmber,
-                    inactiveTrackColor: AppTheme.border,
-                    thumbColor: AppTheme.toolsAmber,
-                    trackHeight: 3,
                   ),
-                  child: Slider(
-                    value: tts.pitch.clamp(0.60, 1.40),
-                    min: 0.60,
-                    max: 1.40,
-                    divisions: 16,
-                    label: tts.pitch.toStringAsFixed(2),
-                    onChanged: (val) {
-                      tts.setPitch(val);
-                    },
+
+                  // Ses Tonu / Perde (Pitch) Ayarı
+                  Row(
+                    children: [
+                      const Text(
+                        'Ses Tonu (Perde):',
+                        style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                      ),
+                      const Spacer(),
+                      Text(
+                        tts.pitch.toStringAsFixed(2),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: AppTheme.toolsAmber,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: AppTheme.toolsAmber,
+                      inactiveTrackColor: AppTheme.border,
+                      thumbColor: AppTheme.toolsAmber,
+                      trackHeight: 3,
+                    ),
+                    child: Slider(
+                      value: tts.pitch.clamp(0.60, 1.40),
+                      min: 0.60,
+                      max: 1.40,
+                      divisions: 16,
+                      label: tts.pitch.toStringAsFixed(2),
+                      onChanged: (val) {
+                        tts.setPitch(val);
+                      },
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
